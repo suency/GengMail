@@ -13,8 +13,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,8 +85,10 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -105,7 +110,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -235,6 +244,27 @@ private fun elapsedMs(startMs: Long): Long = SystemClock.elapsedRealtime() - sta
 
 private fun logSync(message: String) {
     Log.d(SYNC_LOG_TAG, message)
+}
+
+private val AppShapeLarge = RoundedCornerShape(26.dp)
+private val AppShapeMedium = RoundedCornerShape(20.dp)
+private val AppShapeSmall = RoundedCornerShape(16.dp)
+
+@Composable
+private fun pastelCardColor(index: Int): Color {
+    val colors = listOf(
+        MaterialTheme.colorScheme.secondaryContainer,
+        MaterialTheme.colorScheme.primaryContainer,
+        Color(0xFFFFF0CC),
+        Color(0xFFFFDADA),
+        Color(0xFFE7DEFF)
+    )
+    return colors[index % colors.size]
+}
+
+@Composable
+private fun playfulBorder(): BorderStroke {
+    return BorderStroke(1.5.dp, MaterialTheme.colorScheme.outlineVariant)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -399,18 +429,32 @@ private fun GengmailApp() {
                             }
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
+                        navigationIconContentColor = MaterialTheme.colorScheme.onSurface
+                    )
                 )
             },
             bottomBar = {
                 if (selectedMessage == null) {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp
+                    ) {
                         AppTab.entries.forEach { tab ->
                             NavigationBarItem(
                                 selected = currentTab == tab,
                                 onClick = { currentTab = tab },
                                 icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label) }
+                                label = { Text(tab.label, fontWeight = FontWeight.SemiBold) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primary,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             )
                         }
                     }
@@ -551,9 +595,9 @@ private fun GengmailApp() {
 private fun CurrentMailboxTitle(account: MailAccount?, onClick: () -> Unit) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(AppShapeMedium)
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AccountAvatar(account?.color ?: MaterialTheme.colorScheme.primary, 34.dp)
@@ -595,7 +639,8 @@ private fun MailDrawer(
 
     ModalDrawerSheet(
         modifier = Modifier.fillMaxWidth(0.84f),
-        drawerContainerColor = MaterialTheme.colorScheme.background
+        drawerContainerColor = MaterialTheme.colorScheme.background,
+        drawerShape = RoundedCornerShape(topEnd = 30.dp, bottomEnd = 30.dp)
     ) {
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
@@ -658,12 +703,14 @@ private fun MailDrawer(
 @Composable
 private fun DrawerCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(2.dp, AppShapeLarge, clip = false),
+        shape = AppShapeLarge,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = playfulBorder()
     ) {
-        Column(modifier = Modifier.padding(14.dp), content = content)
+        Column(modifier = Modifier.padding(16.dp), content = content)
     }
 }
 
@@ -672,13 +719,17 @@ private fun DrawerFolderRow(folder: MailFolder, count: Int, selected: Boolean, o
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(AppShapeMedium)
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(folder.icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
+        Icon(
+            folder.icon,
+            contentDescription = null,
+            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+        )
         Spacer(Modifier.width(14.dp))
         Text(
             folder.label,
@@ -695,7 +746,7 @@ private fun DrawerAccountRow(account: MailAccount, selected: Boolean, onClick: (
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(AppShapeMedium)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -750,24 +801,30 @@ private fun InboxScreen(
         modifier = Modifier.fillMaxSize()
     ) {
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             item {
                 Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(1.dp, AppShapeLarge, clip = false)
                         .clickable(onClick = onOpenDrawer),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = AppShapeLarge,
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    border = playfulBorder()
                 ) {
-                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(selectedFolder.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(12.dp))
+                    Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        MailDoodle(
+                            icon = selectedFolder.icon,
+                            tint = MaterialTheme.colorScheme.primary,
+                            background = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(58.dp)
+                        )
+                        Spacer(Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(selectedFolder.label, fontWeight = FontWeight.SemiBold)
+                            Text(selectedFolder.label, style = MaterialTheme.typography.titleLarge)
                             Text(
                                 "${account?.address ?: "未添加邮箱"} · ${visibleMessages.size} 封" +
                                     if (syncing && visibleMessages.isNotEmpty()) " · 后台同步中" else "",
@@ -812,33 +869,33 @@ private fun InboxScreen(
 
 @Composable
 private fun MailMessageRow(message: MailMessage, accountColor: Color?, onClick: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    val cardColor = pastelCardColor((message.uid % 5).toInt())
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(2.dp, AppShapeLarge, clip = false)
+            .clip(AppShapeLarge)
+            .background(cardColor, AppShapeLarge)
+            .border(BorderStroke(1.5.dp, Color.White.copy(alpha = 0.82f)), AppShapeLarge)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
     ) {
         Row(
             modifier = Modifier
-                .clickable(onClick = onClick)
-                .padding(14.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background((accountColor ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.13f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (message.unread) Icons.Filled.MarkEmailUnread else Icons.Filled.Mail,
-                    contentDescription = null,
-                    tint = accountColor ?: MaterialTheme.colorScheme.primary
-                )
-            }
-            Spacer(Modifier.width(12.dp))
+            MailDoodle(
+                icon = if (message.unread) Icons.Filled.MarkEmailUnread else Icons.Filled.Mail,
+                tint = accountColor ?: MaterialTheme.colorScheme.primary,
+                background = Color.White.copy(alpha = 0.64f),
+                modifier = Modifier.size(44.dp)
+            )
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -851,7 +908,7 @@ private fun MailMessageRow(message: MailMessage, accountColor: Color?, onClick: 
                     )
                     Text(message.time, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = message.subject,
                     maxLines = 1,
@@ -859,22 +916,59 @@ private fun MailMessageRow(message: MailMessage, accountColor: Color?, onClick: 
                     fontWeight = if (message.unread) FontWeight.SemiBold else FontWeight.Normal,
                     style = MaterialTheme.typography.titleMedium
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = message.preview,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TinyTag(message.folder.label, message.folder.icon)
                     if (message.hasAttachment) TinyTag("附件", Icons.Filled.AttachFile)
                     if (message.starred) TinyTag("红旗", Icons.Filled.Flag)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MailDoodle(
+    icon: ImageVector,
+    tint: Color,
+    background: Color,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokeColor = Color(0xFF232323)
+            val path = Path().apply {
+                moveTo(size.width * 0.16f, size.height * 0.42f)
+                cubicTo(size.width * 0.25f, size.height * 0.08f, size.width * 0.76f, size.height * 0.08f, size.width * 0.86f, size.height * 0.42f)
+                cubicTo(size.width * 0.98f, size.height * 0.82f, size.width * 0.62f, size.height * 1.0f, size.width * 0.28f, size.height * 0.86f)
+                cubicTo(size.width * 0.06f, size.height * 0.76f, size.width * 0.08f, size.height * 0.54f, size.width * 0.16f, size.height * 0.42f)
+            }
+            drawPath(path = path, color = background)
+            drawPath(path = path, color = strokeColor, style = Stroke(width = 3.2f, cap = StrokeCap.Round))
+            drawLine(
+                color = strokeColor.copy(alpha = 0.72f),
+                start = androidx.compose.ui.geometry.Offset(size.width * 0.20f, size.height * 0.22f),
+                end = androidx.compose.ui.geometry.Offset(size.width * 0.12f, size.height * 0.12f),
+                strokeWidth = 2.4f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = strokeColor.copy(alpha = 0.72f),
+                start = androidx.compose.ui.geometry.Offset(size.width * 0.78f, size.height * 0.20f),
+                end = androidx.compose.ui.geometry.Offset(size.width * 0.86f, size.height * 0.10f),
+                strokeWidth = 2.4f,
+                cap = StrokeCap.Round
+            )
+        }
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
     }
 }
 
@@ -913,10 +1007,12 @@ private fun MailDetailScreen(
     ) {
         item {
             Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shadow(2.dp, AppShapeLarge, clip = false),
+                shape = AppShapeLarge,
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                border = playfulBorder()
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -938,7 +1034,7 @@ private fun MailDetailScreen(
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = AppShapeMedium,
                 color = MaterialTheme.colorScheme.surfaceVariant
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -959,17 +1055,17 @@ private fun MailDetailScreen(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {}, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
+                OutlinedButton(onClick = {}, modifier = Modifier.weight(1f), shape = AppShapeMedium) {
                     Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("回复")
                 }
-                OutlinedButton(onClick = { copyText(context, "邮件正文", detailMessage.body.ifBlank { detailMessage.preview }) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
+                OutlinedButton(onClick = { copyText(context, "邮件正文", detailMessage.body.ifBlank { detailMessage.preview }) }, modifier = Modifier.weight(1f), shape = AppShapeMedium) {
                     Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("复制")
                 }
-                OutlinedButton(onClick = onBack, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
+                OutlinedButton(onClick = onBack, modifier = Modifier.weight(1f), shape = AppShapeMedium) {
                     Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("关闭")
@@ -979,9 +1075,9 @@ private fun MailDetailScreen(
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
+                shape = AppShapeLarge,
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                border = playfulBorder()
             ) {
                 Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
                     when {
@@ -1088,7 +1184,7 @@ private fun AccountsScreen(
             )
         }
         item {
-            Button(onClick = onAddAccount, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
+            Button(onClick = onAddAccount, modifier = Modifier.fillMaxWidth(), shape = AppShapeMedium) {
                 Text("增加邮箱")
             }
         }
@@ -1123,11 +1219,13 @@ private fun AccountRow(
     onSyncFull: () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(2.dp, AppShapeLarge, clip = false),
+        shape = AppShapeLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = playfulBorder()
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1150,7 +1248,7 @@ private fun AccountRow(
                     onClick = onSyncHeaders,
                     enabled = !syncing,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = AppShapeMedium,
                     contentPadding = PaddingValues(horizontal = 0.dp),
                     colors = ButtonDefaults.buttonColors()
                 ) {
@@ -1160,7 +1258,7 @@ private fun AccountRow(
                     onClick = onSyncFull,
                     enabled = !syncing,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = AppShapeMedium,
                     contentPadding = PaddingValues(horizontal = 0.dp)
                 ) {
                     Text("全量", style = MaterialTheme.typography.labelMedium, maxLines = 1)
@@ -1168,7 +1266,7 @@ private fun AccountRow(
                 OutlinedButton(
                     onClick = onEdit,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = AppShapeMedium,
                     contentPadding = PaddingValues(horizontal = 0.dp)
                 ) {
                     Text("修改", style = MaterialTheme.typography.labelMedium, maxLines = 1)
@@ -1176,7 +1274,7 @@ private fun AccountRow(
                 OutlinedButton(
                     onClick = onDelete,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = AppShapeMedium,
                     contentPadding = PaddingValues(horizontal = 0.dp)
                 ) {
                     Text("删除", style = MaterialTheme.typography.labelMedium, maxLines = 1)
@@ -1409,6 +1507,16 @@ private fun CompactOutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier.defaultMinSize(minHeight = 60.dp),
+        shape = AppShapeMedium,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surface,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+            focusedLabelColor = MaterialTheme.colorScheme.primary,
+            cursorColor = MaterialTheme.colorScheme.primary
+        ),
         label = labelText?.let {
             {
                 Text(
@@ -1477,10 +1585,12 @@ private fun SettingsScreen(
     ) {
         item {
             Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shadow(2.dp, AppShapeLarge, clip = false),
+                shape = AppShapeLarge,
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                border = playfulBorder()
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text("域名预设配置", fontWeight = FontWeight.SemiBold)
@@ -1494,7 +1604,7 @@ private fun SettingsScreen(
             Button(
                 onClick = { addingPreset = true },
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp)
+                shape = AppShapeMedium
             ) {
                 Text("新增域名配置")
             }
@@ -1530,10 +1640,12 @@ private fun SettingsScreen(
 @Composable
 private fun DomainPresetRow(preset: DomainPreset, onEdit: () -> Unit) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(2.dp, AppShapeLarge, clip = false),
+        shape = AppShapeLarge,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = playfulBorder()
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -1549,7 +1661,7 @@ private fun DomainPresetRow(preset: DomainPreset, onEdit: () -> Unit) {
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            OutlinedButton(onClick = onEdit, shape = RoundedCornerShape(8.dp)) {
+            OutlinedButton(onClick = onEdit, shape = AppShapeMedium) {
                 Text("编辑")
             }
         }
@@ -1643,11 +1755,15 @@ private fun DomainPresetDialog(
 
 @Composable
 private fun TinyTag(text: String, icon: ImageVector) {
-    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-        Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-            Spacer(Modifier.width(4.dp))
-            Text(text, color = MaterialTheme.colorScheme.onSecondaryContainer, style = MaterialTheme.typography.labelSmall)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White.copy(alpha = 0.58f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    ) {
+        Row(modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(3.dp))
+            Text(text, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
@@ -1658,7 +1774,7 @@ private fun AccountAvatar(color: Color, size: androidx.compose.ui.unit.Dp) {
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(color),
+            .background(color.copy(alpha = 0.9f)),
         contentAlignment = Alignment.Center
     ) {
         Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(size * 0.62f))
@@ -1668,13 +1784,20 @@ private fun AccountAvatar(color: Color, size: androidx.compose.ui.unit.Dp) {
 @Composable
 private fun EmptyState(icon: ImageVector, title: String, description: String) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(2.dp, AppShapeLarge, clip = false),
+        shape = AppShapeLarge,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = playfulBorder()
     ) {
         Column(modifier = Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(42.dp), tint = MaterialTheme.colorScheme.primary)
+            MailDoodle(
+                icon = icon,
+                tint = MaterialTheme.colorScheme.primary,
+                background = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(74.dp)
+            )
             Spacer(Modifier.height(10.dp))
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -1685,18 +1808,25 @@ private fun EmptyState(icon: ImageVector, title: String, description: String) {
 @Composable
 private fun EmptyStateWithAction(icon: ImageVector, title: String, description: String, actionText: String, onAction: () -> Unit) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(2.dp, AppShapeLarge, clip = false),
+        shape = AppShapeLarge,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = playfulBorder()
     ) {
         Column(modifier = Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(42.dp), tint = MaterialTheme.colorScheme.primary)
+            MailDoodle(
+                icon = icon,
+                tint = MaterialTheme.colorScheme.primary,
+                background = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(74.dp)
+            )
             Spacer(Modifier.height(10.dp))
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(14.dp))
-            Button(onClick = onAction, shape = RoundedCornerShape(10.dp)) { Text(actionText) }
+            Button(onClick = onAction, shape = AppShapeMedium) { Text(actionText) }
         }
     }
 }
@@ -1704,10 +1834,12 @@ private fun EmptyStateWithAction(icon: ImageVector, title: String, description: 
 @Composable
 private fun LoadingState(text: String) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(2.dp, AppShapeLarge, clip = false),
+        shape = AppShapeLarge,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = playfulBorder()
     ) {
         Row(modifier = Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(modifier = Modifier.size(28.dp))
