@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.Toast
@@ -174,7 +176,8 @@ private data class MailAccount(
     val smtpPort: String,
     val pop3Enabled: Boolean,
     val imapEnabled: Boolean,
-    val lastSyncLabel: String = "尚未同步"
+    val lastSyncLabel: String = "尚未同步",
+    val remoteMessageCount: Int = 0
 )
 
 private data class DomainPreset(
@@ -211,6 +214,29 @@ private enum class SyncMode {
     Full
 }
 
+private data class SyncResult(
+    val messages: List<MailMessage>,
+    val remoteMessageCount: Int
+)
+
+private data class FolderFetchResult(
+    val messages: List<MailMessage>,
+    val remoteMessageCount: Int
+)
+
+private const val ACCOUNT_HEADER_RECENT_LIMIT = 10
+private const val INBOX_HEADER_SYNC_LIMIT = 80
+private const val DEFAULT_HEADER_SYNC_LIMIT = 40
+private const val FULL_BODY_SYNC_LIMIT = 20
+private const val INCREMENTAL_REFRESH_LIMIT = 20
+private const val SYNC_LOG_TAG = "GengmailSync"
+
+private fun elapsedMs(startMs: Long): Long = SystemClock.elapsedRealtime() - startMs
+
+private fun logSync(message: String) {
+    Log.d(SYNC_LOG_TAG, message)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GengmailApp() {
@@ -238,9 +264,11 @@ private fun GengmailApp() {
     }
 
     fun saveAll() {
+        val startMs = SystemClock.elapsedRealtime()
         saveAccounts(context, accounts)
         saveMessages(context, messages)
         saveDomainPresets(context, domainPresets)
+        logSync("saveAll accounts=${accounts.size} messages=${messages.size} presets=${domainPresets.size} took=${elapsedMs(startMs)}ms")
     }
 
     fun savePresets() {
@@ -259,20 +287,55 @@ private fun GengmailApp() {
         syncingAccounts = syncingAccounts + account.address
         syncErrors = syncErrors - account.address
         scope.launch {
+            val syncStartMs = SystemClock.elapsedRealtime()
             val targetFolders = foldersForSync(folder)
+            val accountHeaderRecentOnly = folder == MailFolder.All && mode == SyncMode.Headers
+            logSync("sync start account=${account.address} folder=${folder.name} mode=$mode targetFolders=${targetFolders.joinToString { it.name }} cachedMessages=${messages.size}")
             try {
-                val syncedMessages = syncFolders(account, targetFolders, mode)
+                val snapshotStartMs = SystemClock.elapsedRealtime()
+                val existingSnapshot = messages
+                    .filter { it.account == account.address && it.folder in targetFolders }
+                    .toList()
+                logSync("sync snapshot account=${account.address} matchingCached=${existingSnapshot.size} took=${elapsedMs(snapshotStartMs)}ms")
+                val remoteStartMs = SystemClock.elapsedRealtime()
+                val syncResult = syncFolders(
+                    account = account,
+                    folders = targetFolders,
+                    mode = mode,
+                    existingMessages = existingSnapshot,
+                    recentAcrossFoldersLimit = if (accountHeaderRecentOnly) ACCOUNT_HEADER_RECENT_LIMIT else null
+                )
+                logSync("sync remote complete account=${account.address} fetched=${syncResult.messages.size} remoteCount=${syncResult.remoteMessageCount} took=${elapsedMs(remoteStartMs)}ms")
+                val mergeStartMs = SystemClock.elapsedRealtime()
                 val now = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(System.currentTimeMillis())
-                val merged = mergeSyncedMessages(messages, syncedMessages, mode)
-                messages.removeAll { it.account == account.address && it.folder in targetFolders }
+                val merged = if (accountHeaderRecentOnly) {
+                    mergeRecentSyncedMessages(
+                        existing = messages,
+                        incoming = syncResult.messages,
+                        mode = mode,
+                        account = account.address,
+                        syncedFolders = targetFolders
+                    )
+                } else {
+                    mergeSyncedMessages(messages, syncResult.messages, mode)
+                }
+                messages.clear()
                 messages.addAll(merged)
                 val index = accounts.indexOfFirst { it.address == account.address }
-                if (index >= 0) accounts[index] = account.copy(lastSyncLabel = now)
+                if (index >= 0) {
+                    accounts[index] = account.copy(
+                        lastSyncLabel = now,
+                        remoteMessageCount = syncResult.remoteMessageCount
+                    )
+                }
+                logSync("sync merge applied account=${account.address} totalMessages=${messages.size} took=${elapsedMs(mergeStartMs)}ms")
                 saveAll()
             } catch (error: Throwable) {
+                logSync("sync error account=${account.address} took=${elapsedMs(syncStartMs)}ms error=${error.javaClass.simpleName}: ${error.message}")
                 syncErrors = syncErrors + (account.address to (error.message ?: "同步失败，请检查授权码、IMAP 配置和网络。"))
             } finally {
                 syncingAccounts = syncingAccounts - account.address
+                logSync("sync finish account=${account.address} folder=${folder.name} mode=$mode total=${elapsedMs(syncStartMs)}ms")
             }
         }
     }
@@ -706,10 +769,15 @@ private fun InboxScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(selectedFolder.label, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "${account?.address ?: "未添加邮箱"} · ${visibleMessages.size} 封",
+                                "${account?.address ?: "未添加邮箱"} · ${visibleMessages.size} 封" +
+                                    if (syncing && visibleMessages.isNotEmpty()) " · 后台同步中" else "",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall
                             )
+                        }
+                        if (syncing && visibleMessages.isNotEmpty()) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
                         }
                         Icon(Icons.Filled.ExpandMore, contentDescription = "切换邮箱或文件夹")
                     }
@@ -725,7 +793,7 @@ private fun InboxScreen(
                         onAction = onAddAccount
                     )
                 }
-                syncing -> item {
+                syncing && visibleMessages.isEmpty() -> item {
                     LoadingState("正在同步 ${account?.imapHost ?: "邮箱服务器"}")
                 }
                 syncError != null && visibleMessages.isEmpty() -> item {
@@ -1067,7 +1135,8 @@ private fun AccountRow(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(account.address, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                    Text("${account.provider} · ${messageCount} 封 · ${account.lastSyncLabel}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    val remoteText = if (account.remoteMessageCount > 0) "远程 ${account.remoteMessageCount} 封" else "远程未统计"
+                    Text("${account.provider} · 本地 $messageCount 封 · $remoteText · ${account.lastSyncLabel}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 if (syncing) CircularProgressIndicator(modifier = Modifier.size(22.dp))
             }
@@ -1298,7 +1367,8 @@ private fun AccountEditorDialog(
                             smtpPort = smtpPort.ifBlank { "465" },
                             pop3Enabled = pop3Enabled,
                             imapEnabled = imapEnabled,
-                            lastSyncLabel = initial?.lastSyncLabel ?: "尚未同步"
+                            lastSyncLabel = initial?.lastSyncLabel ?: "尚未同步",
+                            remoteMessageCount = initial?.remoteMessageCount ?: 0
                         )
                     )
                 }
@@ -1664,11 +1734,41 @@ private fun mergeSyncedMessages(
     incoming: List<MailMessage>,
     mode: SyncMode
 ): List<MailMessage> {
-    if (mode == SyncMode.Full) return incoming
+    val incomingByKey = incoming.associateBy { messageCacheKey(it) }
+    val existingKeys = existing.asSequence().map { messageCacheKey(it) }.toSet()
+    val updatedExisting = existing.map { cached ->
+        val fresh = incomingByKey[messageCacheKey(cached)]
+        if (fresh != null) {
+            mergeMessageBodies(cached, fresh, mode)
+        } else {
+            cached
+        }
+    }
+    val newMessages = incoming.filter { messageCacheKey(it) !in existingKeys }
+    return updatedExisting + newMessages
+}
+
+private fun mergeRecentSyncedMessages(
+    existing: List<MailMessage>,
+    incoming: List<MailMessage>,
+    mode: SyncMode,
+    account: String,
+    syncedFolders: List<MailFolder>
+): List<MailMessage> {
     val existingByKey = existing.associateBy { messageCacheKey(it) }
-    return incoming.map { fresh ->
-        val cached = existingByKey[messageCacheKey(fresh)]
-        if (cached != null && (cached.body.isNotBlank() || cached.htmlBody.isNotBlank())) {
+    val recentIncoming = incoming
+        .map { fresh ->
+            val cached = existingByKey[messageCacheKey(fresh)]
+            if (cached != null) mergeMessageBodies(cached, fresh, mode) else fresh
+        }
+        .sortedByDescending { it.time }
+        .take(ACCOUNT_HEADER_RECENT_LIMIT)
+    val untouched = existing.filter { it.account != account || it.folder !in syncedFolders }
+    return untouched + recentIncoming
+}
+
+private fun mergeMessageBodies(cached: MailMessage, fresh: MailMessage, mode: SyncMode): MailMessage {
+    return if (mode == SyncMode.Headers && (cached.body.isNotBlank() || cached.htmlBody.isNotBlank())) {
             fresh.copy(
                 body = cached.body,
                 htmlBody = cached.htmlBody,
@@ -1677,7 +1777,6 @@ private fun mergeSyncedMessages(
         } else {
             fresh
         }
-    }
 }
 
 private fun messageCacheKey(message: MailMessage): String {
@@ -1688,22 +1787,46 @@ private fun messageCacheKey(message: MailMessage): String {
     }
 }
 
-private suspend fun syncFolders(account: MailAccount, folders: List<MailFolder>, mode: SyncMode): List<MailMessage> = withContext(Dispatchers.IO) {
-    connectImap(account) { store ->
-        buildList {
+private suspend fun syncFolders(
+    account: MailAccount,
+    folders: List<MailFolder>,
+    mode: SyncMode,
+    existingMessages: List<MailMessage>,
+    recentAcrossFoldersLimit: Int? = null
+): SyncResult = withContext(Dispatchers.IO) {
+    val startMs = SystemClock.elapsedRealtime()
+    logSync("syncFolders start account=${account.address} folders=${folders.joinToString { it.name }} mode=$mode existing=${existingMessages.size}")
+    var remoteMessageCount = 0
+    val fetchedMessages = connectImap(account) { store ->
+        buildList<MailMessage> {
             folders.forEach { folder ->
-                addAll(
-                    fetchFolderMessages(
-                        store = store,
-                        account = account.address,
-                        folder = folder,
-                        limit = null,
-                        loadBody = mode == SyncMode.Full
-                    )
+                val folderStartMs = SystemClock.elapsedRealtime()
+                val existingInFolder = existingMessages.filter { it.folder == folder }
+                val folderResult = fetchFolderMessages(
+                    store = store,
+                    account = account.address,
+                    folder = folder,
+                    limit = syncLimitFor(folder, mode, recentAcrossFoldersLimit != null),
+                    existingMaxUid = if (recentAcrossFoldersLimit != null) 0L else existingInFolder.maxOfOrNull { it.uid } ?: 0L,
+                    loadBody = mode == SyncMode.Full
                 )
+                remoteMessageCount += folderResult.remoteMessageCount
+                addAll(folderResult.messages)
+                logSync("folder done account=${account.address} folder=${folder.name} existing=${existingInFolder.size} fetched=${folderResult.messages.size} remoteCount=${folderResult.remoteMessageCount} took=${elapsedMs(folderStartMs)}ms")
             }
         }
     }
+    val finalMessages = recentAcrossFoldersLimit
+        ?.let { limit -> fetchedMessages.sortedByDescending { it.time }.take(limit) }
+        ?: fetchedMessages
+    logSync("syncFolders finish account=${account.address} fetched=${finalMessages.size} rawFetched=${fetchedMessages.size} remoteCount=$remoteMessageCount took=${elapsedMs(startMs)}ms")
+    SyncResult(finalMessages, remoteMessageCount)
+}
+
+private fun syncLimitFor(folder: MailFolder, mode: SyncMode, recentAcrossFolders: Boolean): Int {
+    if (recentAcrossFolders) return ACCOUNT_HEADER_RECENT_LIMIT
+    if (mode == SyncMode.Full) return FULL_BODY_SYNC_LIMIT
+    return if (folder == MailFolder.Inbox) INBOX_HEADER_SYNC_LIMIT else DEFAULT_HEADER_SYNC_LIMIT
 }
 
 private fun <T> connectImap(account: MailAccount, block: (jakarta.mail.Store) -> T): T {
@@ -1719,11 +1842,20 @@ private fun <T> connectImap(account: MailAccount, block: (jakarta.mail.Store) ->
     }
     val session = Session.getInstance(props)
     val store = session.getStore("imaps")
+    val totalStartMs = SystemClock.elapsedRealtime()
     try {
+        val connectStartMs = SystemClock.elapsedRealtime()
+        logSync("imap connect start account=${account.address} host=${account.imapHost}:${account.imapPort}")
         store.connect(account.imapHost, account.imapPort.toIntOrNull() ?: 993, account.address, account.secret)
-        return block(store)
+        logSync("imap connect done account=${account.address} took=${elapsedMs(connectStartMs)}ms")
+        val blockStartMs = SystemClock.elapsedRealtime()
+        return block(store).also {
+            logSync("imap block done account=${account.address} took=${elapsedMs(blockStartMs)}ms")
+        }
     } finally {
+        val closeStartMs = SystemClock.elapsedRealtime()
         runCatching { store.close() }
+        logSync("imap close account=${account.address} closeTook=${elapsedMs(closeStartMs)}ms total=${elapsedMs(totalStartMs)}ms")
     }
 }
 
@@ -1731,33 +1863,90 @@ private fun fetchFolderMessages(
     store: jakarta.mail.Store,
     account: String,
     folder: MailFolder,
-    limit: Int?,
+    limit: Int,
+    existingMaxUid: Long,
     loadBody: Boolean
-): List<MailMessage> {
-    val mailFolder = runCatching { findBestFolder(store, folder) }.getOrNull() ?: return emptyList()
+): FolderFetchResult {
+    val totalStartMs = SystemClock.elapsedRealtime()
+    logSync("fetch start account=$account folder=${folder.name} limit=$limit existingMaxUid=$existingMaxUid loadBody=$loadBody")
+    val openStartMs = SystemClock.elapsedRealtime()
+    val mailFolder = runCatching { findBestFolder(store, folder) }.getOrNull()
+    logSync("fetch open account=$account folder=${folder.name} found=${mailFolder != null} took=${elapsedMs(openStartMs)}ms")
+    if (mailFolder == null) return FolderFetchResult(emptyList(), 0)
     try {
+        val countStartMs = SystemClock.elapsedRealtime()
         val total = mailFolder.messageCount
-        if (total <= 0) return emptyList()
-        val start = limit?.let { (total - it + 1).coerceAtLeast(1) } ?: 1
-        val fetched = mailFolder.getMessages(start, total)
+        logSync("fetch count account=$account folder=${folder.name} total=$total took=${elapsedMs(countStartMs)}ms")
+        if (total <= 0) return FolderFetchResult(emptyList(), 0)
+        val uidFolder = mailFolder as? UIDFolder
+        val selectStartMs = SystemClock.elapsedRealtime()
+        val fetched = messagesToFetch(mailFolder, uidFolder, total, limit, existingMaxUid)
+        logSync("fetch select account=$account folder=${folder.name} selected=${fetched.size} uidCapable=${uidFolder != null} took=${elapsedMs(selectStartMs)}ms")
+        if (fetched.isEmpty()) return FolderFetchResult(emptyList(), total)
         val profile = FetchProfile().apply {
             add(FetchProfile.Item.ENVELOPE)
             add(FetchProfile.Item.FLAGS)
             add(UIDFolder.FetchProfileItem.UID)
         }
-        mailFolder.fetch(fetched, profile)
-        val uidFolder = mailFolder as? UIDFolder
-        return fetched
-            .asSequence()
-            .toList()
+        val fetchStartMs = SystemClock.elapsedRealtime()
+        mailFolder.fetch(fetched.toTypedArray(), profile)
+        logSync("fetch profile account=$account folder=${folder.name} selected=${fetched.size} took=${elapsedMs(fetchStartMs)}ms")
+        val mapStartMs = SystemClock.elapsedRealtime()
+        val messages = fetched
             .asReversed()
-            .map { message -> message.toMailMessage(account, folder, uidFolder?.getUID(message) ?: 0L, loadBody = loadBody) }
+            .mapIndexed { index, message ->
+                val itemStartMs = SystemClock.elapsedRealtime()
+                val uid = uidFolder?.getUID(message) ?: 0L
+                logSync("map item start account=$account folder=${folder.name} index=${index + 1}/${fetched.size} messageNumber=${message.messageNumber} uid=$uid loadBody=$loadBody")
+                message.toMailMessage(account, folder, uid, loadBody = loadBody).also {
+                    logSync("map item done account=$account folder=${folder.name} index=${index + 1}/${fetched.size} uid=$uid bodyChars=${it.body.length} htmlChars=${it.htmlBody.length} took=${elapsedMs(itemStartMs)}ms")
+                }
+            }
+            .also {
+                logSync("fetch map account=$account folder=${folder.name} mapped=${it.size} took=${elapsedMs(mapStartMs)}ms total=${elapsedMs(totalStartMs)}ms")
+            }
+        return FolderFetchResult(messages, total)
     } finally {
+        val closeStartMs = SystemClock.elapsedRealtime()
         runCatching { mailFolder.close(false) }
+        logSync("fetch close account=$account folder=${folder.name} took=${elapsedMs(closeStartMs)}ms")
     }
 }
 
+private fun messagesToFetch(
+    mailFolder: Folder,
+    uidFolder: UIDFolder?,
+    total: Int,
+    limit: Int,
+    existingMaxUid: Long
+): List<Message> {
+    val totalStartMs = SystemClock.elapsedRealtime()
+    val recentStartMs = SystemClock.elapsedRealtime()
+    val recentMessages = recentFolderMessages(mailFolder, total, if (existingMaxUid > 0L) INCREMENTAL_REFRESH_LIMIT else limit)
+    logSync("select recent folder=${mailFolder.fullName} count=${recentMessages.size} took=${elapsedMs(recentStartMs)}ms")
+    if (uidFolder == null || existingMaxUid <= 0L) {
+        logSync("select finish folder=${mailFolder.fullName} selected=${recentMessages.size} incremental=false took=${elapsedMs(totalStartMs)}ms")
+        return recentMessages
+    }
+    val uidStartMs = SystemClock.elapsedRealtime()
+    val newMessages = runCatching {
+        uidFolder.getMessagesByUID(existingMaxUid + 1, UIDFolder.LASTUID)
+            .filterNotNull()
+            .toList()
+    }.getOrDefault(emptyList())
+    logSync("select uid folder=${mailFolder.fullName} existingMaxUid=$existingMaxUid new=${newMessages.size} took=${elapsedMs(uidStartMs)}ms")
+    return (newMessages + recentMessages).distinctBy { it.messageNumber }.also {
+        logSync("select finish folder=${mailFolder.fullName} selected=${it.size} incremental=true took=${elapsedMs(totalStartMs)}ms")
+    }
+}
+
+private fun recentFolderMessages(mailFolder: Folder, total: Int, limit: Int): List<Message> {
+    val start = (total - limit + 1).coerceAtLeast(1)
+    return mailFolder.getMessages(start, total).toList()
+}
+
 private fun findBestFolder(store: jakarta.mail.Store, folder: MailFolder): Folder? {
+    val startMs = SystemClock.elapsedRealtime()
     val candidates = when (folder) {
         MailFolder.Sent -> listOf("Sent", "Sent Messages", "Sent Mail", "已发送", "已发送邮件", "[Gmail]/Sent Mail")
         MailFolder.Drafts -> listOf("Drafts", "Draft", "草稿箱", "草稿", "[Gmail]/Drafts")
@@ -1770,16 +1959,24 @@ private fun findBestFolder(store: jakarta.mail.Store, folder: MailFolder): Folde
         .firstOrNull { runCatching { it.exists() }.getOrDefault(false) }
         ?: findFolderByKeyword(store, candidates)
         ?: if (folder == MailFolder.Inbox) store.getFolder("INBOX") else null
-    if (selected == null) return null
+    if (selected == null) {
+        logSync("folder find folder=${folder.name} selected=false took=${elapsedMs(startMs)}ms")
+        return null
+    }
+    val openStartMs = SystemClock.elapsedRealtime()
     selected.open(Folder.READ_ONLY)
+    logSync("folder find folder=${folder.name} selected=${selected.fullName} openTook=${elapsedMs(openStartMs)}ms total=${elapsedMs(startMs)}ms")
     return selected
 }
 
 private fun findFolderByKeyword(store: jakarta.mail.Store, keywords: List<String>): Folder? {
     return runCatching {
+        val startMs = SystemClock.elapsedRealtime()
         store.defaultFolder.list("*").firstOrNull { folder ->
             val name = folder.fullName.lowercase()
             keywords.any { key -> name.contains(key.lowercase()) }
+        }.also {
+            logSync("folder keyword scan selected=${it?.fullName ?: "none"} took=${elapsedMs(startMs)}ms")
         }
     }.getOrNull()
 }
@@ -1810,8 +2007,32 @@ private fun Message.toMailMessage(account: String, sourceFolder: MailFolder, uid
     val time = date?.let { SimpleDateFormat("yyyy年MM月dd日 HH:mm", Locale.getDefault()).format(it) } ?: ""
     val unread = !flags.contains(Flags.Flag.SEEN)
     val flagged = flags.contains(Flags.Flag.FLAGGED)
-    val bodyText = if (loadBody) extractTextBody(this, 5000) else ""
-    val htmlText = if (loadBody) extractHtmlBody(this, 250000) else ""
+    val bodyText = if (loadBody) {
+        val startMs = SystemClock.elapsedRealtime()
+        logSync("body text start account=$account folder=${sourceFolder.name} uid=$uid messageNumber=$messageNumber")
+        extractTextBody(this, 5000).also {
+            logSync("body text done account=$account folder=${sourceFolder.name} uid=$uid chars=${it.length} took=${elapsedMs(startMs)}ms")
+        }
+    } else {
+        ""
+    }
+    val htmlText = if (loadBody) {
+        val startMs = SystemClock.elapsedRealtime()
+        logSync("body html start account=$account folder=${sourceFolder.name} uid=$uid messageNumber=$messageNumber")
+        extractHtmlBody(this, 250000).also {
+            logSync("body html done account=$account folder=${sourceFolder.name} uid=$uid chars=${it.length} took=${elapsedMs(startMs)}ms")
+        }
+    } else {
+        ""
+    }
+    val attachment = if (loadBody) {
+        val attachmentStartMs = SystemClock.elapsedRealtime()
+        hasAttachment(this).also {
+            logSync("attachment check account=$account folder=${sourceFolder.name} uid=$uid loadBody=true hasAttachment=$it took=${elapsedMs(attachmentStartMs)}ms")
+        }
+    } else {
+        false
+    }
     return MailMessage(
         uid = uid,
         sender = fromText,
@@ -1826,7 +2047,7 @@ private fun Message.toMailMessage(account: String, sourceFolder: MailFolder, uid
         folder = sourceFolder,
         unread = unread,
         starred = flagged,
-        hasAttachment = if (loadBody) hasAttachment(this) else fastHasAttachment(this)
+        hasAttachment = attachment
     )
 }
 
@@ -1954,6 +2175,7 @@ private fun saveAccounts(context: Context, accounts: List<MailAccount>) {
                 .put("pop3Enabled", account.pop3Enabled)
                 .put("imapEnabled", account.imapEnabled)
                 .put("lastSyncLabel", account.lastSyncLabel)
+                .put("remoteMessageCount", account.remoteMessageCount)
         )
     }
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(KEY_ACCOUNTS, array.toString()).apply()
@@ -1979,13 +2201,16 @@ private fun loadAccounts(context: Context): List<MailAccount> {
                 smtpPort = item.optString("smtpPort", "465"),
                 pop3Enabled = item.optBoolean("pop3Enabled", false),
                 imapEnabled = item.optBoolean("imapEnabled", true),
-                lastSyncLabel = item.optString("lastSyncLabel", "尚未同步")
+                lastSyncLabel = item.optString("lastSyncLabel", "尚未同步"),
+                remoteMessageCount = item.optInt("remoteMessageCount", 0)
             )
         }
     }.getOrDefault(emptyList())
 }
 
 private fun saveMessages(context: Context, messages: List<MailMessage>) {
+    val totalStartMs = SystemClock.elapsedRealtime()
+    val jsonStartMs = SystemClock.elapsedRealtime()
     val array = JSONArray()
     messages.forEach { message ->
         array.put(
@@ -2006,7 +2231,11 @@ private fun saveMessages(context: Context, messages: List<MailMessage>) {
                 .put("hasAttachment", message.hasAttachment)
         )
     }
-    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(KEY_MESSAGES, array.toString()).apply()
+    val json = array.toString()
+    logSync("saveMessages json messages=${messages.size} bytes=${json.length} took=${elapsedMs(jsonStartMs)}ms")
+    val writeStartMs = SystemClock.elapsedRealtime()
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(KEY_MESSAGES, json).apply()
+    logSync("saveMessages apply messages=${messages.size} took=${elapsedMs(writeStartMs)}ms total=${elapsedMs(totalStartMs)}ms")
 }
 
 private fun loadMessages(context: Context): List<MailMessage> {
